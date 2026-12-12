@@ -23,7 +23,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Parse the folder list from SSH output\nconst sshOutput = $input.first().json.stdout || '';\nconst folders = sshOutput.split('\\n').filter(folder => folder.trim() !== '');\n\n// Get previously synced folders from static data (or empty array on first run)\nconst staticData = $getWorkflowStaticData('global');\nconst previousFolders = staticData.syncedFolders || [];\n\n// Find new folders\nconst newFolders = folders.filter(folder => !previousFolders.includes(folder));\n\n// Update static data with all current folders\nstaticData.syncedFolders = folders;\n\n// Return new folders for processing\nif (newFolders.length === 0) {\n  return [{\n    json: {\n      message: 'No new backup folders found',\n      totalFolders: folders.length,\n      previouslySynced: previousFolders.length,\n      isNewFolder: false\n    }\n  }];\n}\n\n// Return each new folder as a separate item\nconst items = [];\nfor (const folder of newFolders) {\n  const folderParts = folder.split('/').filter(p => p);\n  const folderName = folderParts[folderParts.length - 1];\n  \n  items.push({\n    json: {\n      folderPath: folder,\n      folderName: folderName,\n      isNewFolder: true\n    }\n  });\n}\n\nreturn items;"
+        "jsCode": "// Parse the folder list from SSH output\nconst sshOutput = $input.first().json.stdout || '';\nconst folders = sshOutput.split('\\n').filter(folder => folder.trim() !== '');\n\n// Get previously synced folders from static data (or empty array on first run)\nconst staticData = $getWorkflowStaticData('global');\nconst previousFolders = staticData.syncedFolders || [];\n\n// SECURITY: folder names end up in SSH shell commands. Only allow plain names\n// (letters, digits, dot, underscore, hyphen; not just dots) and plain absolute paths.\n// Anything else (spaces, quotes, $, `, ;, newlines...) is skipped, never executed.\nconst SAFE_NAME = /^[A-Za-z0-9._-]+$/;\nconst SAFE_PATH = /^\\/[A-Za-z0-9._\\/-]+$/;\nconst folderNameOf = f => f.split('/').filter(p => p).pop() || '';\nconst isSafe = f => SAFE_PATH.test(f) && !f.split('/').includes('..') &&\n  SAFE_NAME.test(folderNameOf(f)) && !/^\\.+$/.test(folderNameOf(f));\nconst skippedUnsafeFolders = folders.filter(f => !isSafe(f));\n\n// Find new folders\nconst newFolders = folders.filter(folder => isSafe(folder) && !previousFolders.includes(folder));\n\n// Update static data with all current folders\nstaticData.syncedFolders = folders;\n\n// Return new folders for processing\nif (newFolders.length === 0) {\n  return [{\n    json: {\n      message: 'No new backup folders found',\n      totalFolders: folders.length,\n      previouslySynced: previousFolders.length,\n      skippedUnsafeFolders: skippedUnsafeFolders,\n      isNewFolder: false\n    }\n  }];\n}\n\n// Return each new folder as a separate item\nconst items = [];\nfor (const folder of newFolders) {\n  const folderName = folderNameOf(folder);\n  \n  items.push({\n    json: {\n      folderPath: folder,\n      folderName: folderName,\n      skippedUnsafeFolders: skippedUnsafeFolders,\n      isNewFolder: true\n    }\n  });\n}\n\nreturn items;"
       },
       "id": "a9196563-b819-4046-bb2f-2224cd619882",
       "name": "Identify New Folders",
@@ -68,7 +68,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Generate timestamp and archive filename\nconst now = new Date();\nconst timestamp = now.toISOString().replace(/[-:]/g, '').replace(/\\..+/, '').replace('T', '-');\nconst folderName = $input.first().json.folderName;\nconst folderPath = $input.first().json.folderPath;\nconst archiveName = `backup-${folderName}-${timestamp}.tar.gz`;\n\nreturn [{\n  json: {\n    folderName: folderName,\n    folderPath: folderPath,\n    archiveName: archiveName,\n    timestamp: timestamp,\n    isNewFolder: true\n  }\n}];"
+        "jsCode": "// Generate timestamp and archive filename\nconst now = new Date();\nconst timestamp = now.toISOString().replace(/[-:]/g, '').replace(/\\..+/, '').replace('T', '-');\nconst folderName = $input.first().json.folderName;\nconst folderPath = $input.first().json.folderPath;\n// SECURITY: re-check before these values reach SSH commands (fail closed)\nif (!/^[A-Za-z0-9._-]+$/.test(folderName) || /^\\.+$/.test(folderName) ||\n    !/^\\/[A-Za-z0-9._\\/-]+$/.test(folderPath) || folderPath.split('/').includes('..')) {\n  throw new Error('Refusing unsafe folder name/path: ' + JSON.stringify(folderPath));\n}\nconst archiveName = `backup-${folderName}-${timestamp}.tar.gz`;\n\nreturn [{\n  json: {\n    folderName: folderName,\n    folderPath: folderPath,\n    archiveName: archiveName,\n    timestamp: timestamp,\n    isNewFolder: true\n  }\n}];"
       },
       "id": "a52b779f-4554-4d2a-8cd6-a16d3932ddcf",
       "name": "Prepare Archive Details",
@@ -81,7 +81,7 @@
     },
     {
       "parameters": {
-        "command": "cd /path/to/your/backup-directory && tar -czf \"{{$json.archiveName}}\" -C \"{{$json.folderPath}}\" .",
+        "command": "cd /path/to/your/backup-directory && tar -czf '{{$json.archiveName}}' -C '{{$json.folderPath}}' .",
         "cwd": "/path/to/your/Dropbox/docker-backups"
       },
       "id": "f6f9c493-233b-4850-8208-41879e9c6b01",
@@ -101,7 +101,7 @@
     },
     {
       "parameters": {
-        "command": "cd /path/to/your/backup-directory && ls -lh \"{{$json.archiveName}}\"",
+        "command": "cd /path/to/your/backup-directory && ls -lh '{{$json.archiveName}}'",
         "cwd": "/path/to/your/Dropbox/docker-backups"
       },
       "id": "9fee1565-800f-4aea-bf43-30bb4dbe6548",
@@ -134,7 +134,7 @@
     },
     {
       "parameters": {
-        "command": "cd /path/to/your/backup-directory && git add \"{{$json.archiveName}}\"",
+        "command": "cd /path/to/your/backup-directory && git add '{{$json.archiveName}}'",
         "cwd": "/path/to/your/Dropbox/docker-backups"
       },
       "id": "2cfe2a9f-c100-4fcc-9bfc-c0a0473eec39",
@@ -154,7 +154,7 @@
     },
     {
       "parameters": {
-        "command": "cd /path/to/your/backup-directory && git commit -m \"Automated backup: {{$json.folderName}} - {{$json.timestamp}} ({{$json.fileSize}})\"",
+        "command": "cd /path/to/your/backup-directory && git commit -m 'Automated backup: {{$json.folderName}} - {{$json.timestamp}} ({{$json.fileSize}})'",
         "cwd": "/path/to/your/Dropbox/docker-backups"
       },
       "id": "fd675bf4-c109-4e92-931c-e92601160291",
@@ -228,7 +228,7 @@
     },
     {
       "parameters": {
-        "command": "cd /path/to/your/backup-directory && rm -f \"{{$json.archiveName}}\"",
+        "command": "cd /path/to/your/backup-directory && rm -f '{{$json.archiveName}}'",
         "cwd": "/path/to/your/Dropbox/docker-backups"
       },
       "id": "2f95ec19-e4c6-4faf-a348-ee2453f46dba",
@@ -261,7 +261,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Log the failure details\nconst folderName = $input.first().json.folderName;\nconst archiveName = $input.first().json.archiveName;\nconst gitOutput = $input.first().json.gitOutput || 'No output captured';\nconst timestamp = $input.first().json.timestamp;\n\nreturn [{\n  json: {\n    status: 'failed',\n    folderName: folderName,\n    archiveName: archiveName,\n    timestamp: timestamp,\n    error: 'Git push failed',\n    gitOutput: gitOutput,\n    message: `\u274c Backup push failed for ${folderName}\\n\\nArchive: ${archiveName}\\nGit Output: ${gitOutput}\\n\\nThe archive file remains in /root/Dropbox/docker-backups/ for manual inspection.`\n  }\n}];"
+        "jsCode": "// Log the failure details\nconst folderName = $input.first().json.folderName;\nconst archiveName = $input.first().json.archiveName;\nconst gitOutput = $input.first().json.gitOutput || 'No output captured';\nconst timestamp = $input.first().json.timestamp;\n\nreturn [{\n  json: {\n    status: 'failed',\n    folderName: folderName,\n    archiveName: archiveName,\n    timestamp: timestamp,\n    error: 'Git push failed',\n    gitOutput: gitOutput,\n    message: `\u274c Backup push failed for ${folderName}\\n\\nArchive: ${archiveName}\\nGit Output: ${gitOutput}\\n\\nThe archive file remains in /path/to/your/backup-directory/ for manual inspection.`\n  }\n}];"
       },
       "id": "234b8ec7-92ee-444a-a698-2e575f6bd2ed",
       "name": "Log Push Failure",

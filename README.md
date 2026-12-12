@@ -348,6 +348,13 @@ To troubleshoot workflow execution:
    - Use SSH keys instead of passwords when possible
    - Rotate credentials periodically
    - Limit SSH user permissions to backup directory only
+   - Don't run the workflow's SSH commands as `root`: use a dedicated non-root user
+     with key-only auth that can only read the backup directory and run `git`
+   - Folder names are interpolated into shell commands. The `Identify New Folders` node
+     only accepts names matching `^[A-Za-z0-9._-]+$` (others are skipped and listed in
+     `skippedUnsafeFolders`), `Prepare Archive Details` re-checks and refuses unsafe
+     values, and every SSH command single-quotes the values. Keep these checks if you
+     edit the workflow.
 
 3. **GitHub repository access**
    - Use private repositories for backups
